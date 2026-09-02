@@ -140,14 +140,15 @@ _ST_CONTACT_BUNDLES: tuple[Bundle, ...] = (
 
 # SmartThings 측 진동 센서 bundle (DEVICE.md §4).
 # bundle key 는 aqara 측("move_knock")과 동일. SmartThings 측에는 두드림(knock) 에 대응하는 표준
-# capability 가 없으므로 acceleration 단일 컬럼만 노출 (active/inactive 페어 → display 에서 move bar).
+# capability 가 없으므로 move 단일 컬럼만 노출 (active/inactive 페어 → display 에서 move bar).
+# 컬럼명은 raw capability 이름(acceleration) 대신 aqara 측 move_detect 와 의미가 맞는 'move' 로 통일.
 _ST_ACCELERATION_BUNDLES: tuple[Bundle, ...] = (
     Bundle(
         key="move_knock",
         resources=(
-            Resource("accelerationSensor.acceleration", "acceleration", "가속도 감지 (active/inactive)"),
+            Resource("accelerationSensor.acceleration", "move", "가속도 감지 (active/inactive)"),
         ),
-        csv_columns=("time", "acceleration"),
+        csv_columns=("time", "move"),
     ),
 )
 
@@ -228,8 +229,8 @@ DEVICE_TYPES: dict[str, DeviceType] = {
         },
     ),
     # ─── Vibration T1 — Aqara 또는 SmartThings(accelerationSensor.acceleration) ───
-    # SmartThings 측에는 knock_event 에 대응하는 표준 capability 가 없어 acceleration 한 컬럼만 수집.
-    # 의미 대응: aqara move_detect 1 ↔ smartthings acceleration 'active', 255 ↔ 'inactive' (DEVICE.md §4).
+    # SmartThings 측에는 knock_event 에 대응하는 표준 capability 가 없어 move 한 컬럼만 수집.
+    # 의미 대응: aqara move_detect 1 ↔ smartthings move 'active', 255 ↔ 'inactive' (DEVICE.md §4).
     "vibration_t1": DeviceType(
         key="vibration_t1",
         model="lumi.vibration.agl01",

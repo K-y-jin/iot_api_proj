@@ -257,6 +257,39 @@ async function deleteDevice(id) {
   location.reload();
 }
 
+// 장치 수거 처리 — 삭제 대신 수거일만 기록해 데이터 이력을 보존한다. 수거일은 프롬프트로 입력받고
+// 오늘 날짜를 기본값으로 제시한다. 서버가 자동/수동 수집 대상을 OFF 로 고정한다.
+async function collectDevice(id) {
+  const today = new Date().toISOString().slice(0, 10);
+  const date = prompt("수거 날짜를 입력하세요 (YYYY-MM-DD)", today);
+  if (!date) return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { alert("날짜 형식이 올바르지 않습니다 (YYYY-MM-DD)"); return; }
+  if (!confirm(`이 장치를 ${date}에 수거 처리하시겠습니까? 자동/수동 수집 대상에서 제외되며 데이터 이력은 보존됩니다.`)) return;
+  const r = await fetch(`/api/devices/${id}/collect`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ collected_date: date }),
+  });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    alert("수거 처리 실패: " + (err.detail || r.status));
+    return;
+  }
+  location.reload();
+}
+
+// 수거 처리 취소 — 수거일 기록만 지운다. 자동/수동 수집 대상은 OFF 상태 그대로 유지.
+async function uncollectDevice(id) {
+  if (!confirm("수거 처리를 취소하시겠습니까? (자동/수동 수집 대상 On/Off 는 그대로 유지됩니다)")) return;
+  const r = await fetch(`/api/devices/${id}/collect`, { method: "DELETE" });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    alert("수거 취소 실패: " + (err.detail || r.status));
+    return;
+  }
+  location.reload();
+}
+
 async function toggleDevice(id, enable) {
   const r = await fetch(`/api/devices/${id}`, {
     method: "PATCH",
@@ -673,6 +706,84 @@ async function submitBulkCollect(ev) {
     `/jobs 에서 진행 확인.`;
   status.className = "muted";
   return false;
+}
+
+// ─── 작업 이력 재시도 (DESIGN.md §7.2, §7.4) ───
+// 실패한 단일 (device_id, bundle_key, target_date) job 을 /api/jobs/run 으로 즉시 재수집한다 (admin 전용).
+// 응답(성공/실패)에 따라 상태 텍스트를 갱신하고, 성공 시 collection_jobs 갱신 결과를 반영하기 위해
+// 잠시 후 페이지를 새로고침한다.
+async function retryOneJob(deviceId, bundleKey, targetDate, statusEl) {
+  if (statusEl) { statusEl.textContent = "재시도 중..."; statusEl.className = "retry-status muted"; }
+  try {
+    const r = await fetch("/api/jobs/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device_id: deviceId, bundle_key: bundleKey, target_date: targetDate }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      if (statusEl) { statusEl.textContent = "실패: " + (body.detail || r.status); statusEl.className = "retry-status error"; }
+      return false;
+    }
+    if (body.status === "success") {
+      if (statusEl) { statusEl.textContent = `성공 (${body.record_count}건)`; statusEl.className = "retry-status"; }
+      return true;
+    }
+    // job 은 실행됐으나 다시 실패.
+    if (statusEl) { statusEl.textContent = "재실패: " + (body.error || "알 수 없는 오류"); statusEl.className = "retry-status error"; }
+    return false;
+  } catch (e) {
+    if (statusEl) { statusEl.textContent = "요청 오류: " + e; statusEl.className = "retry-status error"; }
+    return false;
+  }
+}
+
+async function retryJob(btn, deviceId, bundleKey, targetDate) {
+  if (!confirm(`${deviceId} / ${bundleKey} / ${targetDate} 수집을 재시도하시겠습니까?`)) return;
+  const statusEl = btn.parentElement.querySelector(".retry-status");
+  btn.disabled = true;
+  const ok = await retryOneJob(deviceId, bundleKey, targetDate, statusEl);
+  if (ok) {
+    if (statusEl) statusEl.textContent += ". 새로고침...";
+    setTimeout(() => location.reload(), 1000);
+  } else {
+    btn.disabled = false;
+  }
+}
+
+// ─── 작업 이력 일괄 재시도 ───
+// 실패 상태인 모든 job 을 순차적으로 재시도하고, 완료 후 페이지를 새로고침한다 (admin 전용).
+async function bulkRetryJobs(bulkBtn) {
+  const buttons = Array.from(document.querySelectorAll('[data-failed-job="1"]'));
+  if (buttons.length === 0) return;
+  if (!confirm(`실패한 ${buttons.length}건을 모두 재시도하시겠습니까?`)) return;
+
+  const bulkStatusEl = document.getElementById("bulk-retry-status");
+  bulkBtn.disabled = true;
+  buttons.forEach((b) => (b.disabled = true));
+
+  let successCount = 0;
+  for (let i = 0; i < buttons.length; i++) {
+    const btn = buttons[i];
+    const statusEl = btn.parentElement.querySelector(".retry-status");
+    if (bulkStatusEl) {
+      bulkStatusEl.textContent = `재시도 중... (${i + 1}/${buttons.length})`;
+      bulkStatusEl.className = "muted";
+    }
+    const ok = await retryOneJob(
+      btn.dataset.deviceId,
+      btn.dataset.bundleKey,
+      btn.dataset.targetDate,
+      statusEl
+    );
+    if (ok) successCount++;
+  }
+
+  if (bulkStatusEl) {
+    bulkStatusEl.textContent = `완료: ${successCount}/${buttons.length}건 성공. 새로고침...`;
+    bulkStatusEl.className = "muted";
+  }
+  setTimeout(() => location.reload(), 1200);
 }
 
 // ─── 토큰 ───

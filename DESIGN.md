@@ -349,6 +349,9 @@ CREATE TABLE devices (
     updated_by      INTEGER REFERENCES users(id),
     updated_by_name TEXT,                  -- 최종 수정자 username 스냅샷
     updated_at      TEXT,                  -- 최종 수정 시각 KST ISO8601 (NULL=수정 이력 없음)
+    collected_at      TEXT,                -- 수거(물리 회수) 날짜 YYYY-MM-DD. NULL=수거 안 됨 (DESIGN.md §7.5)
+    collected_by      INTEGER REFERENCES users(id),
+    collected_by_name TEXT,                -- 수거 처리자 username 스냅샷
     deleted_by      INTEGER REFERENCES users(id),
     deleted_by_name TEXT,                  -- 삭제 시점의 username 스냅샷
     deleted_at      TEXT                   -- KST ISO8601 (NULL이면 활성)
@@ -644,7 +647,9 @@ def call_with_auto_refresh(intent, data):
 | GET | `/login` | Public | 로그인 폼 |
 | POST | `/login` | Public | 인증 처리 |
 | POST | `/logout` | 로그인 | 세션 종료 |
-| GET | `/admin/token` | admin | 초기 refresh_token 등록, 현재 토큰 상태 표시 |
+| GET | `/admin/token` | admin | Aqara refresh_token 등록/상태 + SmartThings OAuth 연결·상태 + PAT 입력(stopgap) |
+| GET | `/admin/smartthings/oauth/start` | admin | SmartThings OAuth 연결 시작 — CSRF state 발급 후 authorize URL 로 303 리다이렉트 (DESIGN.md §15.2) |
+| GET | `/admin/smartthings/oauth/callback` | admin | SmartThings OAuth 콜백 — code/state 검증 후 토큰 교환, 결과와 함께 `/admin/token` 으로 리다이렉트 |
 | GET | `/admin/users` | admin | 사용자 추가/제거 |
 
 ### 7.2 JSON API (AJAX 또는 외부 자동화)
@@ -653,10 +658,12 @@ def call_with_auto_refresh(intent, data):
 | GET | `/api/devices?include_deleted=0` | Public | 활성 장치 목록 (선택적으로 삭제 이력 포함) |
 | POST | `/api/devices` | 로그인 | 기기 등록 `{device_type, device_id_input, hub?, install_location, install_date, alias?}` — 서버가 ID 정규화 + `created_by`/`created_by_name`/`created_at` 자동 기록. `hub` 미지정 시 device_type 이 단일 hub 만 지원하면 자동 결정. **SmartThings 는 등록 시 `enabled=0` 고정**(자동 수집 미지원, §5). |
 | DELETE | `/api/devices/{id}` | 로그인 | **Soft delete**: `deleted_at`, `deleted_by`, `deleted_by_name` 자동 설정 (행 보존, 미래 수집 중단) |
-| PATCH | `/api/devices/{id}` | 로그인 | 등록자·등록일을 제외한 모든 속성 변경 (`device_id_input`/`device_type`/`hub`/`enabled`/`manual_enabled`/`alias`/`install_location`/`install_date`/`group_id`). 적용 직후 스냅샷이 `device_history` 에 기록되고, `updated_at`/`updated_by_name` 이 갱신된다. `group_id=null` 은 그룹 해제. **예외**: `enabled`·`manual_enabled` 토글만 단독(또는 둘만) 변경된 경우 이력에 기록하지 않는다(토글 누적 가치 낮음). |
+| PATCH | `/api/devices/{id}` | 로그인 | 등록자·등록일을 제외한 모든 속성 변경 (`device_id_input`/`device_type`/`hub`/`enabled`/`manual_enabled`/`alias`/`install_location`/`install_date`/`group_id`). 적용 직후 스냅샷이 `device_history` 에 기록되고, `updated_at`/`updated_by_name` 이 갱신된다. `group_id=null` 은 그룹 해제. **예외**: `enabled`·`manual_enabled` 토글만 단독(또는 둘만) 변경된 경우 이력에 기록하지 않는다(토글 누적 가치 낮음). 수거(`collected_at` NOT NULL)된 장치는 `enabled`/`manual_enabled` 를 켜는 요청이 400 으로 거부된다 — 먼저 수거 취소(`DELETE /api/devices/{id}/collect`) 필요. |
 | GET | `/api/devices/history` | Public | 디바이스 변경/삭제 이력 목록 (수정 적용 후 스냅샷 + 삭제 행 통합) |
 | POST | `/api/devices/bulk_enable` | 로그인 | 활성 장치의 `enabled`(자동 수집) 를 일괄 ON/OFF. `{enabled: bool, location?: str}` — `location` 미지정이면 전체, 지정 시 해당 설치 장소로 한정(`"__none__"` 은 미지정 장소). `device_history` 에는 기록하지 않는다(토글 누적 가치 낮음). `updated_at`/`updated_by_name` 만 갱신. `{ok, changed, total}` 반환 |
 | POST | `/api/devices/bulk_manual_enable` | 로그인 | 활성 장치의 `manual_enabled`(수동 수집 대상) 를 일괄 선택/해제. `{enabled: bool, location?: str}` — `location` 범위 규약은 `bulk_enable` 과 동일. `device_history` 에는 기록하지 않는다. `updated_at`/`updated_by_name` 만 갱신. `{ok, changed, total}` 반환 |
+| POST | `/api/devices/{id}/collect` | 로그인 | 장치 수거(물리 회수) 처리 `{collected_date}`. 삭제와 달리 devices 행을 active 상태로 유지해 데이터 이력 조회가 계속 가능하다. 수거 시 `enabled`/`manual_enabled` 를 OFF 로 고정한다. |
+| DELETE | `/api/devices/{id}/collect` | 로그인 | 수거 처리 취소 (`collected_at`/`collected_by`/`collected_by_name` 초기화). `enabled`/`manual_enabled` 는 OFF 상태 그대로 유지 — 필요 시 별도로 다시 켠다. |
 | DELETE | `/api/devices/history/{history_id}` | admin | 단일 `device_history` 행 삭제. admin 이 무의미한 토글 이력 등을 수동 정리할 때 사용. 'delete' 이력은 devices 테이블 의 soft-delete 행에 묶여 있어 이 라우트로 삭제 불가. |
 | GET | `/api/groups` | Public | 그룹 목록 + 각 그룹 멤버 수 |
 | POST | `/api/groups` | 로그인 | 그룹 생성 `{name, device_type?(정보용), description?}` — `name` 유일 |
@@ -670,6 +677,8 @@ def call_with_auto_refresh(intent, data):
 | GET | `/api/jobs?from=&to=&status=` | Public | 작업 이력 |
 | GET | `/api/alerts` | Public | active 시스템 경고 알림 목록 (배너 폴링용) |
 | POST | `/api/alerts/{id}/resolve` | 로그인 | 알림 수동 해제 (`resolved_at`, `resolved_by` 기록) |
+| GET | `/api/admin/token/status` | admin | Aqara 토큰 상태 (`present`, `refreshed_at`, `expires_at`, 마스킹된 access_token) |
+| POST | `/api/admin/token/seed` | admin | Aqara refresh_token 초기/재등록 `{refresh_token}` — 저장 후 즉시 1회 refresh 시도로 검증 |
 | GET | `/api/admin/smartthings_token/status` | admin | SmartThings 인증 상태 — 활성 source(`pat-env`/`pat-file`/`oauth`) + 마스킹된 토큰 + (OAuth) 갱신·만료 시각 |
 | POST | `/api/admin/smartthings_pat` | admin | admin 입력 PAT 저장(stopgap). `{pat}` — `/v1/devices` 호출로 즉시 검증 후 `tokens_smartthings_pat.json` 에 저장. 환경변수 `SMARTTHINGS_PAT` 가 있으면 무시됨 |
 | DELETE | `/api/admin/smartthings_pat` | admin | 저장된 PAT 파일 삭제 → OAuth 또는 환경변수 PAT 경로로 복귀 |
@@ -706,7 +715,7 @@ def call_with_auto_refresh(intent, data):
 | 등록자 / 등록일 | `created_by_name` / `created_at` (변경 불가). 수정 이력이 있으면 같은 셀에 `updated_at` (수정자) 보조 표기. |
 | 자동 수집 | `enabled` **체크박스 토글** (로그인 시, 수동 수집 대상과 동일한 UI — 체크=`대상`/해제=`제외` 표기). 매일 09:00 자동 수집·backfill 대상 여부. **hub='smartthings' 는 자동 수집 미지원 → OFF 고정** (체크박스 대신 "OFF (고정)" 표기). |
 | 수동 수집 대상 | `manual_enabled` 체크박스 토글 (로그인 시). 일괄 수동 수집(bulk_run) 대상 여부. `enabled` 와 독립. |
-| 작업 | ✏️ 편집 / 🗑️ 삭제 (로그인 시). 편집은 모달/인라인 폼 → **적용** 버튼으로만 확정 (`PATCH /api/devices/{id}`). |
+| 작업 | ✏️ 편집 / 🗑️ 삭제 / 📦 수거 (로그인 시). 편집은 모달/인라인 폼 → **적용** 버튼으로만 확정 (`PATCH /api/devices/{id}`). 📦 수거는 수거일을 입력받아 `POST /api/devices/{id}/collect` 호출 — 삭제와 달리 devices 행을 active 로 유지해 과거 데이터 이력 조회가 가능하다 (물리적으로 회수된 장치용). 수거된 장치는 ↩️ 수거 취소(`DELETE .../collect`) 전까지 자동/수동 수집 대상이 OFF 로 고정된다. |
 
 활성 장치 표 헤더에는 **자동 수집 일괄 선택/해제**(`bulk_enable`) 와 **수동 대상 일괄 선택/해제**(`bulk_manual_enable`) 버튼을 각각 둔다. 두 일괄 토글의 버튼 라벨은 **`선택`/`해제`로 통일**한다(헤더는 `전체 선택`/`전체 해제`, 장소 그룹은 `선택`/`해제`). 또한 **설치 장소 그룹 헤더마다** 그 장소 장치만 대상으로 하는 자동·수동 일괄 토글 버튼을 두어(`bulk_enable`/`bulk_manual_enable` 에 `location` 전달), 장소 단위로 수집 대상을 일괄 조정할 수 있다.
 

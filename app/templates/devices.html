@@ -35,8 +35,10 @@
       {% endif %}
     </td>
     <td>
-      {# SmartThings 허브는 자동 수집 미지원 → OFF 고정, 토글 비활성 (DESIGN.md §5). #}
-      {% if (d.hub or 'aqara') == 'smartthings' %}
+      {# SmartThings 허브는 자동 수집 미지원, 수거된 장치는 수거 시점에 OFF 고정 → 둘 다 잠금 (DESIGN.md §5, §7.5). #}
+      {% if d.collected_at %}
+        <span class="muted" title="수거된 장치는 자동 수집을 지원하지 않습니다">OFF (고정)</span>
+      {% elif (d.hub or 'aqara') == 'smartthings' %}
         <span class="muted" title="SmartThings 허브는 자동 수집을 지원하지 않습니다">OFF (고정)</span>
       {% elif user %}
         <label title="자동 수집(enabled) 대상 여부">
@@ -49,7 +51,9 @@
       {% endif %}
     </td>
     <td>
-      {% if user %}
+      {% if d.collected_at %}
+        <span class="muted" title="수거된 장치는 수동 수집 대상이 될 수 없습니다">OFF (고정)</span>
+      {% elif user %}
         <label title="일괄 수동 수집(bulk_run) 대상 여부">
           <input type="checkbox" onchange="toggleManualDevice({{ d.id }}, this.checked)"
                  {% if d.manual_enabled %}checked{% endif %} />
@@ -61,7 +65,17 @@
     </td>
     {% if user %}
       <td>
+        {% if d.collected_at %}
+          <div class="muted" style="font-size:0.85em;">
+            📦 수거일: {{ d.collected_at }}{% if d.collected_by_name %} ({{ d.collected_by_name }}){% endif %}
+          </div>
+        {% endif %}
         <button onclick="openDeviceEditor({{ d.id }})">✏️ 편집</button>
+        {% if d.collected_at %}
+          <button onclick="uncollectDevice({{ d.id }})">↩️ 수거 취소</button>
+        {% else %}
+          <button onclick="collectDevice({{ d.id }})">📦 수거</button>
+        {% endif %}
         <button class="danger" onclick="deleteDevice({{ d.id }})">🗑 삭제</button>
       </td>
     {% endif %}
@@ -142,10 +156,10 @@
       진행 상황은 <a href="/jobs">/jobs</a> 페이지에서 확인.</p>
     <form id="bulk-collect-form" onsubmit="return submitBulkCollect(event)">
       <label>시작일 (from)
-        <input type="date" name="from" required />
+        <input type="date" name="from" max="{{ today }}" required />
       </label>
       <label>종료일 (to)
-        <input type="date" name="to" required />
+        <input type="date" name="to" max="{{ today }}" required />
       </label>
       <button type="submit">받아오기</button>
       <span id="bulk-collect-status" class="muted"></span>

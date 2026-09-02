@@ -281,16 +281,16 @@ def _build_day_rows(device: dict, dates_desc: list[str]) -> list[dict]:
         elif device_type_key == "vibration_t1":
             # DISPLAY.md §4.3 — bundle key 는 hub 공통(move_knock) 이지만 컬럼 셋이 다름:
             #   aqara       → wide(move_detect + knock_event): move bar + knock tick
-            #   smartthings → time, acceleration (active/inactive): move bar 만 (knock 없음)
+            #   smartthings → time, move (active/inactive): move bar 만 (knock 없음)
+            # 진동 센서는 순간 이벤트 특성상 전날/다음날로 상태가 이어지지 않는다 (일자 경계 복원 없음).
+            # 같은 날 안에서 해지 신호 없이 끝난 활성 상태는 막대로 연장하지 않고 한시적 tick 으로 강등.
             dev_hub = device.get("hub") or "aqara"
             path, csv_rows = _read("move_knock", d)
-            _, prev_rows = _read("move_knock", prev_d)
             if dev_hub == "smartthings":
                 day["tracks"].append({
                     "kind": "vibration",
-                    "intervals": tuple(display_extract.extract_st_acceleration_intervals(
-                        csv_rows, prev_rows or None, target_date=d)),
-                    "points": (),
+                    "intervals": tuple(display_extract.extract_st_acceleration_intervals(csv_rows)),
+                    "points": tuple(display_extract.extract_st_acceleration_points(csv_rows)),
                     "has_csv": path.exists(),
                     "job_status": job_status.get((d, "move_knock")),
                     "aux_has_csv": True,
@@ -299,8 +299,7 @@ def _build_day_rows(device: dict, dates_desc: list[str]) -> list[dict]:
             else:
                 day["tracks"].append({
                     "kind": "vibration",
-                    "intervals": tuple(display_extract.extract_move_intervals(
-                        csv_rows, prev_rows or None, target_date=d)),
+                    "intervals": tuple(display_extract.extract_move_intervals(csv_rows)),
                     "points": tuple(display_extract.extract_knock_points(csv_rows)),
                     "has_csv": path.exists(),
                     "job_status": job_status.get((d, "move_knock")),
@@ -310,11 +309,11 @@ def _build_day_rows(device: dict, dates_desc: list[str]) -> list[dict]:
 
         elif device_type_key == "switch_t1":
             # DISPLAY.md §4.4 — long press bar + click/shake tick (단일 bundle)
+            # 무선 미니 스위치도 순간 이벤트 특성상 전날 상태가 다음날로 이어지지 않는다 (일자 경계 복원 없음).
             path, csv_rows = _read("switch_status", d)
-            _, prev_rows = _read("switch_status", prev_d)
             day["tracks"].append({
                 "kind": "switch",
-                "intervals": tuple(display_extract.extract_switch_long_intervals(csv_rows, prev_rows or None, target_date=d)),
+                "intervals": tuple(display_extract.extract_switch_long_intervals(csv_rows)),
                 "points": tuple(display_extract.extract_switch_point_events(csv_rows)),
                 "has_csv": path.exists(),
                 "job_status": job_status.get((d, "switch_status")),

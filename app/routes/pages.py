@@ -14,7 +14,7 @@ from fastapi.templating import Jinja2Templates
 
 from .. import alerts, auth, config, scheduler, token_manager
 from ..auth import current_user
-from ..db import get_connection
+from ..db import get_connection, now_kst_iso
 from ..devices import DEVICE_TYPES
 
 
@@ -173,6 +173,7 @@ def devices_page(request: Request):
     finally:
         conn.close()
     group_name_by_id = {g["id"]: g["name"] for g in groups}
+    today = now_kst_iso()[:10]
     return templates.TemplateResponse(
         request,
         "devices.html",
@@ -181,7 +182,8 @@ def devices_page(request: Request):
              device_history=history,
              groups=[dict(g) for g in groups],
              group_name_by_id=group_name_by_id,
-             device_types=DEVICE_TYPES),
+             device_types=DEVICE_TYPES,
+             today=today),
     )
 
 

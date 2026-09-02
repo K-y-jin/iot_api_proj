@@ -110,6 +110,9 @@ CREATE TABLE IF NOT EXISTS devices (
     updated_by       INTEGER REFERENCES users(id),
     updated_by_name  TEXT,
     updated_at       TEXT,
+    collected_at       TEXT,
+    collected_by       INTEGER REFERENCES users(id),
+    collected_by_name  TEXT,
     deleted_by       INTEGER REFERENCES users(id),
     deleted_by_name  TEXT,
     deleted_at       TEXT
@@ -273,6 +276,23 @@ def _ensure_devices_updated_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE devices ADD COLUMN updated_at TEXT")
 
 
+def _ensure_devices_collected(conn: sqlite3.Connection) -> None:
+    """devices.collected_at/collected_by/collected_by_name 컬럼 보장 (수거 처리).
+
+    삭제(soft delete)는 데이터 이력 조회를 불가능하게 만든다는 사용자 피드백에 따라, 물리적으로
+    회수된 기기는 삭제 대신 collected_at 만 기록해 devices 행을 active 상태로 유지한다
+    (과거 CSV·데이터 이력 조회 가능). 수거된 기기는 enabled/manual_enabled 를 OFF 로 고정한다
+    (SmartThings 허브의 자동 수집 잠금과 동일한 패턴 — DESIGN.md §5).
+    """
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(devices)")}
+    if "collected_at" not in cols:
+        conn.execute("ALTER TABLE devices ADD COLUMN collected_at TEXT")
+    if "collected_by" not in cols:
+        conn.execute("ALTER TABLE devices ADD COLUMN collected_by INTEGER REFERENCES users(id)")
+    if "collected_by_name" not in cols:
+        conn.execute("ALTER TABLE devices ADD COLUMN collected_by_name TEXT")
+
+
 def _ensure_device_groups_type_nullable(conn: sqlite3.Connection) -> None:
     """device_groups.device_type 의 NOT NULL 제약을 해제 (기존 DB 마이그레이션).
 
@@ -320,6 +340,7 @@ def init_db(db_path: Path | str | None = None) -> None:
     _ensure_devices_hub(conn)
     _ensure_devices_updated_columns(conn)
     _ensure_devices_manual_enabled(conn)
+    _ensure_devices_collected(conn)
     _ensure_device_history_changed_fields(conn)
     _purge_enabled_only_history(conn)
     conn.close()

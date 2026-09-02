@@ -394,61 +394,41 @@ def extract_st_switch_intervals(
 
 # ─────────────────────────── vibration ───────────────────────────
 
-def extract_move_intervals(
-    rows_today: Iterable[dict[str, str]],
-    rows_prev_day: Optional[Iterable[dict[str, str]]] = None,
-    target_date: str = "",
-) -> list[Interval]:
+def extract_move_intervals(rows_today: Iterable[dict[str, str]]) -> list[Interval]:
     """move_knock CSV의 `move_detect` 컬럼으로 '움직임 영역' 추출 (DISPLAY.md §4.3).
 
     - 1=Activated 시작, 255=Deactivated 해지 (DEVICE.md §4.2)
     - `move_detect` 컬럼이 빈 칸인 행(knock_event만 있는 샘플)은 무시 (wide outer join 결과)
-    - door와 동일한 일자 경계 복원 로직 (직전 일자 마지막이 1이고 255가 없으면 0:00부터 active)
+    - 같은 날 안에서 1→255 로 짝을 이루는 구간만 막대로 표시한다. 일자 경계 복원 없음 —
+      전날/다음날로 이어지는 상태는 없다고 본다 (사용자 정책).
+    - 255(해지) 없이 하루가 끝나면 그 1은 막대로 연장하지 않고, `extract_knock_points` 가
+      시작 시각에 한시적 tick 으로 강등해 표시한다.
     """
-    target = datetime.strptime(target_date, "%Y-%m-%d").date()
-    day_start = datetime.combine(target, time(0, 0, 0))
-    day_end = datetime.combine(target, time(23, 59, 59))
-
-    initial_active = False
-    if rows_prev_day is not None:
-        last_val = _last_value(rows_prev_day, value_key="move_detect")
-        if last_val == "1":
-            initial_active = True
-
     intervals: list[Interval] = []
-    active_since: Optional[datetime] = day_start if initial_active else None
-    active_truncated_left = initial_active
+    active_since: Optional[datetime] = None
 
     for t, v in _sorted_time_value(rows_today, value_key="move_detect"):
         if v == "1":
             if active_since is None:
                 active_since = t
-                active_truncated_left = False
         elif v == "255":
             if active_since is not None:
                 intervals.append(Interval(
                     start=active_since.strftime("%Y-%m-%d %H:%M:%S"),
                     end=t.strftime("%Y-%m-%d %H:%M:%S"),
-                    truncated_left=active_truncated_left,
                 ))
                 active_since = None
-                active_truncated_left = False
 
-    if active_since is not None:
-        intervals.append(Interval(
-            start=active_since.strftime("%Y-%m-%d %H:%M:%S"),
-            end=day_end.strftime("%Y-%m-%d %H:%M:%S"),
-            truncated_left=active_truncated_left,
-            truncated_right=True,
-        ))
     return intervals
 
 
 def extract_knock_points(rows: Iterable[dict[str, str]]) -> list[PointEvent]:
-    """move_knock CSV의 `knock_event` 컬럼이 채워진 행을 point event로 (DISPLAY.md §4.3 tick mark).
+    """move_knock CSV의 `knock_event` tick + 해지 없이 끝난 `move_detect` 를 한시적 tick 으로 (DISPLAY.md §4.3).
 
-    wide outer join 결과에서 knock_event 컬럼이 빈 칸인 행(move_detect만 있는 샘플)은 무시.
-    knock_event 값 코드(예: 1=두드림 ON, 255=해지)별로 tick 색상을 구분 (DISPLAY.md §4.3).
+    - `knock_event` 컬럼이 채워진 행: wide outer join 결과에서 move_detect만 있는 샘플은 무시하고
+      knock_event 값 코드(예: 1=두드림 ON, 255=해지)별로 tick 색상을 구분.
+    - `move_detect`가 `1`(시작)로만 끝나고 같은 날 `255`(해지) 짝이 없으면, `extract_move_intervals`
+      와 동일한 페어링 규칙으로 해당 시작 시각을 한시적 이벤트 tick 으로 추가한다.
     """
     points: list[PointEvent] = []
     for r in rows:
@@ -465,6 +445,19 @@ def extract_knock_points(rows: Iterable[dict[str, str]]) -> list[PointEvent]:
         # CSS 변수가 정의된 값만 코드별 색상 사용. 그 외는 빈 문자열로 둬서 트랙 기본색 fallback.
         color = f"var(--knock-{ke}-color)" if ke in KNOCK_VALUE_LABELS else ""
         points.append(PointEvent(at=t, label=label, color=color))
+
+    active_since: Optional[datetime] = None
+    for t, v in _sorted_time_value(rows, value_key="move_detect"):
+        if v == "1":
+            if active_since is None:
+                active_since = t
+        elif v == "255":
+            active_since = None
+    if active_since is not None:
+        points.append(PointEvent(
+            at=active_since.strftime("%Y-%m-%d %H:%M:%S"),
+            label="움직임 감지 (해지 신호 없음)",
+        ))
     return points
 
 
@@ -777,21 +770,59 @@ def extract_st_water_intervals(
     )
 
 
-def extract_st_acceleration_intervals(
-    rows_today: Iterable[dict[str, str]],
-    rows_prev_day: Optional[Iterable[dict[str, str]]] = None,
-    target_date: str = "",
-) -> list[Interval]:
+def extract_st_acceleration_intervals(rows_today: Iterable[dict[str, str]]) -> list[Interval]:
     """SmartThings accelerationSensor.acceleration ('active'/'inactive') 로 움직임 영역 추출
     (DISPLAY.md §4.3 SmartThings 분기).
 
-    Aqara move_detect 1/255 페어와 의미 동일 (active↔1, inactive↔255). 컬럼명은 'acceleration'.
+    Aqara move_detect 1/255 페어와 의미 동일 (active↔1, inactive↔255). CSV 컬럼명은 raw capability
+    이름 대신 'move' 로 통일 (devices.py _ST_ACCELERATION_BUNDLES).
     SmartThings 측에는 knock_event 표준 capability 가 없어 knock tick 은 표시하지 않는다.
+
+    door/water/plug 등과 달리 일자 경계 복원을 하지 않는다 (사용자 정책) — 같은 날 안에서
+    active→inactive 로 짝을 이루는 구간만 막대로 표시한다. inactive 없이 하루가 끝난 active 는
+    `extract_st_acceleration_points` 가 시작 시각에 한시적 tick 으로 강등한다.
+    짧은 페어가 SVG 1픽셀 미만이 되지 않도록 `MIN_BAR_SEC` 폭 보정.
     """
-    return _extract_st_paired_intervals(
-        rows_today, rows_prev_day, target_date,
-        value_key="acceleration", start_token="active", end_token="inactive",
-    )
+    intervals: list[Interval] = []
+    active_since: Optional[datetime] = None
+    for t, v in _sorted_time_value(rows_today, value_key="move"):
+        v_low = v.lower()
+        if v_low == "active":
+            if active_since is None:
+                active_since = t
+        elif v_low == "inactive":
+            if active_since is not None:
+                end = t
+                if (end - active_since).total_seconds() < MIN_BAR_SEC:
+                    end = active_since + timedelta(seconds=MIN_BAR_SEC)
+                intervals.append(Interval(
+                    start=active_since.strftime("%Y-%m-%d %H:%M:%S"),
+                    end=end.strftime("%Y-%m-%d %H:%M:%S"),
+                ))
+                active_since = None
+    return intervals
+
+
+def extract_st_acceleration_points(rows_today: Iterable[dict[str, str]]) -> list[PointEvent]:
+    """`extract_st_acceleration_intervals` 에서 inactive 짝 없이 끝난 active 를 한시적 tick 으로.
+
+    SmartThings 진동 센서는 knock 등 다른 point 이벤트가 없으므로, 해지 신호 누락 상태만
+    여기서 단일 tick 으로 표시한다 (DISPLAY.md §4.3 SmartThings 분기).
+    """
+    active_since: Optional[datetime] = None
+    for t, v in _sorted_time_value(rows_today, value_key="move"):
+        v_low = v.lower()
+        if v_low == "active":
+            if active_since is None:
+                active_since = t
+        elif v_low == "inactive":
+            active_since = None
+    if active_since is not None:
+        return [PointEvent(
+            at=active_since.strftime("%Y-%m-%d %H:%M:%S"),
+            label="움직임 감지 (해지 신호 없음)",
+        )]
+    return []
 
 
 def extract_st_illuminance_points(rows: Iterable[dict[str, str]]) -> list[PointEvent]:
@@ -863,73 +894,60 @@ SWITCH_POINT_LABELS = {
 }
 
 
-def extract_switch_long_intervals(
-    rows_today: Iterable[dict[str, str]],
-    rows_prev_day: Optional[Iterable[dict[str, str]]] = None,
-    target_date: str = "",
-) -> list[Interval]:
+def extract_switch_long_intervals(rows_today: Iterable[dict[str, str]]) -> list[Interval]:
     """switch_status 이벤트로 '롱 프레스 영역' 추출 (DISPLAY.md §4.4).
 
     - 16=long_click_press 시작, 17=long_click_release 해지 (DEVICE.md §5.2)
-    - door/vibration과 동일한 일자 경계 복원 패턴
+    - 같은 날 안에서 16→17 로 짝을 이루는 구간만 막대로 그린다. 일자 경계를 넘겨 이어지는
+      상태는 없다고 본다 (전날/다음날 이어짐 없음, 사용자 정책).
+    - 17 없이(해제 신호 누락) 끝난 16 은 막대로 연장하지 않고 한시적 이벤트로 취급한다 —
+      `extract_switch_point_events` 가 시작 시각에 tick 으로 표시한다.
     """
-    target = datetime.strptime(target_date, "%Y-%m-%d").date()
-    day_start = datetime.combine(target, time(0, 0, 0))
-    day_end = datetime.combine(target, time(23, 59, 59))
-
-    initial_pressed = False
-    if rows_prev_day is not None:
-        # 직전 일자에서 마지막으로 발생한 16/17 이벤트만 본다 (다른 코드는 무시).
-        last_long = _last_value_in(rows_prev_day, value_key="switch_status", filter_values=("16", "17"))
-        if last_long == "16":
-            initial_pressed = True
-
     intervals: list[Interval] = []
-    pressed_since: Optional[datetime] = day_start if initial_pressed else None
-    pressed_truncated_left = initial_pressed
+    pressed_since: Optional[datetime] = None
 
     for t, v in _sorted_time_value(rows_today, value_key="switch_status"):
         if v == "16":
             if pressed_since is None:
                 pressed_since = t
-                pressed_truncated_left = False
         elif v == "17":
             if pressed_since is not None:
                 intervals.append(Interval(
                     start=pressed_since.strftime("%Y-%m-%d %H:%M:%S"),
                     end=t.strftime("%Y-%m-%d %H:%M:%S"),
-                    truncated_left=pressed_truncated_left,
                 ))
                 pressed_since = None
-                pressed_truncated_left = False
         # 1/2/3/18 등 다른 코드는 별도 함수(extract_switch_point_events)에서 처리
 
-    if pressed_since is not None:
-        intervals.append(Interval(
-            start=pressed_since.strftime("%Y-%m-%d %H:%M:%S"),
-            end=day_end.strftime("%Y-%m-%d %H:%M:%S"),
-            truncated_left=pressed_truncated_left,
-            truncated_right=True,
-        ))
     return intervals
 
 
 def extract_switch_point_events(rows: Iterable[dict[str, str]]) -> list[PointEvent]:
-    """switch_status에서 단발 이벤트(1/2/3/18)를 라벨링된 PointEvent 리스트로 (DISPLAY.md §4.4).
+    """switch_status에서 단발/한시적 이벤트를 라벨링된 PointEvent 리스트로 (DISPLAY.md §4.4).
 
-    16/17은 롱 프레스 페어로 별도 처리되므로 여기서는 제외.
+    - 1/2/3/18: 클릭·흔들림 등 원래부터 순간 이벤트인 코드.
+    - 16(long_click_press): 같은 날 안에 짝이 되는 17(release)이 없으면 롱프레스 막대로
+      연장하지 않고, 시작 시각에 한시적 이벤트 tick 으로 표시한다 (extract_switch_long_intervals
+      와 동일한 페어링 규칙 사용).
     """
+    pairs = _sorted_time_value(rows, value_key="switch_status")
+
     points: list[PointEvent] = []
-    for r in rows:
-        t = (r.get("time") or "").strip()
-        v = (r.get("switch_status") or "").strip()
-        if not t or v not in SWITCH_POINT_LABELS:
-            continue
-        try:
-            datetime.strptime(t, "%Y-%m-%d %H:%M:%S")
-        except ValueError:
-            continue
-        points.append(PointEvent(at=t, label=SWITCH_POINT_LABELS[v]))
+    pressed_since: Optional[datetime] = None
+    for t, v in pairs:
+        if v == "16":
+            if pressed_since is None:
+                pressed_since = t
+        elif v == "17":
+            pressed_since = None
+        elif v in SWITCH_POINT_LABELS:
+            points.append(PointEvent(at=t.strftime("%Y-%m-%d %H:%M:%S"), label=SWITCH_POINT_LABELS[v]))
+
+    if pressed_since is not None:
+        points.append(PointEvent(
+            at=pressed_since.strftime("%Y-%m-%d %H:%M:%S"),
+            label="롱프레스 (해제 신호 없음)",
+        ))
     return points
 
 
@@ -1205,23 +1223,6 @@ def extract_power_series(
         "power_min": p_lo, "power_max": p_hi,
         "energy_min": e_lo, "energy_max": e_hi,
     }
-
-
-# ─────────────────────────── 내부 헬퍼 (확장) ───────────────────────────
-
-def _last_value_in(
-    rows: Iterable[dict[str, str]],
-    value_key: str,
-    filter_values: tuple[str, ...],
-) -> Optional[str]:
-    """rows를 시각 오름차순 정렬 후, filter_values에 속한 값 중 마지막 값을 반환.
-
-    switch_t1 일자 경계 복원에서 사용 — 16/17 외의 다른 단발 이벤트는 무시하고
-    오직 롱 프레스 페어의 마지막 상태만 본다.
-    """
-    pairs = _sorted_time_value(rows, value_key=value_key)
-    pairs = [(t, v) for t, v in pairs if v in filter_values]
-    return pairs[-1][1] if pairs else None
 
 
 # ─────────────────────────── 데이터 폴더 스캔 (DESIGN.md §7.3) ───────────────────────────

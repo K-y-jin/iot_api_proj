@@ -46,8 +46,9 @@
     {% block content %}{% endblock %}
   </main>
 
-  {# 캐시 무효화: 그룹(2026-05-12)/SmartThings PAT UI(2026-05-26) 등 신규 핸들러 추가 시
-     수동 증가시켜 브라우저가 옛 app.js 캐시를 사용하지 않도록 한다. #}
-  <script src="/static/app.js?v=9"></script>
+  {# 캐시 무효화: 그룹(2026-05-12)/SmartThings PAT UI(2026-05-26)/작업 이력 재시도(2026-07-29)/
+     장치 수거 처리(2026-08-12)/작업 이력 일괄 재시도(2026-08-19) 등 신규 핸들러 추가 시 수동 증가시켜
+     브라우저가 옛 app.js 캐시를 사용하지 않도록 한다. #}
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

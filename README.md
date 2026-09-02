@@ -7,18 +7,21 @@ Aqara Open API + SmartThings (OAuth 2.0) 두 허브에서 매일 1회 전일자 
 
 ---
 
-## 지원 디바이스 (8종, [DEVICE.md §0](DEVICE.md#0-요약표))
+## 지원 디바이스 (12종, [DEVICE.md §0](DEVICE.md#0-요약표))
 
 | Key | 모델 | 한국어 명칭 | 지원 hub | 비고 |
 |---|---|---|---|---|
 | `motion_t1` | `lumi.motion.agl02` | 모션 센서 T1 | aqara · smartthings | hub 별 컬럼·추출 규칙 분리 |
 | `motion_p1` | `lumi.motion.ac02` | 모션 센서 P1 | aqara · smartthings | 광각·민감도 3단계 |
 | `motion_and_light_p2` | (Matter) | 모션 센서 P2 | **smartthings only** | Matter, Aqara 측 직접 노출 없음 |
+| `motion_and_light_wm` | (Matter) | 모션 센서 (와츠매터) | **smartthings only** | P2 와 동일 매핑 (motion_lux 공유) |
 | `door_t1` | `lumi.magnet.agl02` | 열림/닫힘 센서 T1 | aqara · smartthings | `contactSensor.contact` 대응 |
 | `vibration_t1` | `lumi.vibration.agl01` | 진동 센서 T1 | aqara · smartthings | smartthings 측은 acceleration 만 (knock 없음) |
 | `switch_t1` | `lumi.remote.b1acn02` | 무선 미니 스위치 T1 | aqara · smartthings | `button.button` 대응 |
 | `vibration_aq1` | `lumi.vibration.aq1` | 진동 센서 (aq1) | aqara only | 단일 resource 통합 코드 |
 | `temp_humi_t1` | `lumi.sensor_ht.agl02` | 온습도 센서 T1 | aqara · smartthings | 부동소수 측정값, 디스플레이는 line plot |
+| `temp_humi_wm` | (Matter) | 온습도 센서 (와츠매터) | **smartthings only** | T1 과 동일 매핑 (temp_humi 공유) |
+| `smart_plug_eu` | `lumi.plug.maeu01` | 스마트 플러그 EU | aqara · smartthings | on/off + 전력(load_power/cost_energy) wide bundle. 디스플레이는 load_power 만 표시 |
 | `water_leak_t1` | `lumi.flood.agl02` | 누수 센서 T1 | aqara · smartthings | 이진 상태(1=누수/0=정상, `waterSensor.water` wet/dry), door_t1 과 동일 패턴 |
 
 같은 device_type 이라도 hub 가 다르면 CSV 컬럼·디스플레이 추출 알고리즘이 분기된다 ([DEVICE.md §0 요약표](DEVICE.md#0-요약표), [DISPLAY.md §4.7 매핑표](DISPLAY.md#47-디바이스-타입--bundle-매핑)).
@@ -39,7 +42,7 @@ copy .env.example .env
 #   - SMARTTHINGS_CLIENT_ID / SMARTTHINGS_CLIENT_SECRET / SMARTTHINGS_OAUTH_REDIRECT_URI 입력 (OAuth)
 
 # 3) 모듈 dry-run 점검 (CLAUDE.md §3.1)
-python -m app.devices            # DEVICE_TYPES 일관성 (8종)
+python -m app.devices            # DEVICE_TYPES 일관성 (12종)
 python -m app.db                 # DB 스키마 + 인덱스 + 마이그레이션
 python -m app.collector --dry-run --date 2026-05-11   # 모킹 데이터로 CSV 작성
 python -m app.main --dry-run     # 스케줄러 job 목록
@@ -184,6 +187,7 @@ CSV 최상단에 `#` 주석으로 device·bundle·hub·생성시각 등 메타 �
 - **수정일 표시**: 활성 표의 등록일 셀에 `✏️ <updated_at> (수정자)` 보조 표기.
 - **이력 스냅샷 정책**: 적용 *후* 값을 `device_history` 에 저장 — 사용자가 "이 시점에 디바이스가 이렇게 됐다" 를 직관적으로 확인 ([DESIGN.md §7.5](DESIGN.md#75-장치-추가삭제-동작-의사코드)).
 - **이력 보관**: 자동 정리 없음(무제한). admin 은 변경/삭제 이력 표의 🗑 버튼으로 무의미한 행을 수동 정리 가능 (`DELETE /api/devices/history/{id}`).
+- **수거(물리 회수) 처리**: 삭제와 달리 devices 행을 active 상태로 유지해 과거 CSV·이력 조회를 계속 가능하게 한다. 📦 수거 버튼으로 수거일 입력 → `POST /api/devices/{id}/collect` (자동/수동 수집 대상 OFF 고정). ↩️ 수거 취소는 `DELETE /api/devices/{id}/collect` — 수집 대상 플래그는 OFF 상태로 유지되며 필요 시 사용자가 다시 켠다.
 
 ---
 

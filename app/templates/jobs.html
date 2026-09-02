@@ -3,18 +3,30 @@
 {% block content %}
 <section class="card">
   <h1>API 작업 이력</h1>
-  <p class="muted">최근 500건. (DESIGN.md §7.2)</p>
+  <p class="muted">최근 500건. (DESIGN.md §7.2){% if user and user.is_admin %} · 실패 항목은 <strong>재시도</strong> 버튼으로 다시 수집할 수 있습니다.{% endif %}</p>
+  {% if user and user.is_admin %}
+    {% set failed_count = jobs | selectattr("status", "equalto", "failed") | list | length %}
+    {% if failed_count > 0 %}
+      <p>
+        <button type="button" class="retry-btn" onclick="bulkRetryJobs(this)">
+          실패 항목 일괄 재시도 ({{ failed_count }}건)
+        </button>
+        <span id="bulk-retry-status" class="muted"></span>
+      </p>
+    {% endif %}
+  {% endif %}
   <table>
     <thead>
       <tr>
         <th>id</th><th>Device ID</th><th>Bundle</th><th>수집 날짜</th>
         <th>상태</th><th>길이</th><th>용량</th>
         <th>요청 시작</th><th>수신 종료</th><th>오류</th>
+        {% if user and user.is_admin %}<th>재시도</th>{% endif %}
       </tr>
     </thead>
     <tbody>
       {% for j in jobs %}
-        <tr>
+        <tr id="job-row-{{ j.id }}">
           <td>{{ j.id }}</td>
           <td><code>{{ j.device_id }}</code></td>
           <td><code>{{ j.bundle_key }}</code></td>
@@ -25,6 +37,22 @@
           <td>{{ j.started_at or "" }}</td>
           <td>{{ j.finished_at or "" }}</td>
           <td class="error-cell">{{ j.error_message or "" }}</td>
+          {% if user and user.is_admin %}
+            <td class="retry-cell">
+              {% if j.status == "failed" %}
+                <button type="button"
+                        class="retry-btn"
+                        data-failed-job="1"
+                        data-device-id="{{ j.device_id }}"
+                        data-bundle-key="{{ j.bundle_key }}"
+                        data-target-date="{{ j.target_date }}"
+                        onclick="retryJob(this, '{{ j.device_id }}', '{{ j.bundle_key }}', '{{ j.target_date }}')">
+                  재시도
+                </button>
+                <span class="retry-status muted"></span>
+              {% endif %}
+            </td>
+          {% endif %}
         </tr>
       {% endfor %}
     </tbody>

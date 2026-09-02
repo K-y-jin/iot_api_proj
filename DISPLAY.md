@@ -165,14 +165,16 @@ Bundle 키는 양 hub 공통 `move_knock`.
 - **상태머신** ([DEVICE.md §4.2](DEVICE.md#42-resource-의미)): `1`=Activated 시작, `255`=Deactivated 해지.
   - `move_detect` 컬럼이 빈 칸인 행(knock_event만 있는 샘플)은 무시.
   - `1` 만나면 active 시작, `255` 만나면 active 종료.
-- **일자 경계 복원**: door 센서와 동일 로직 (직전 일자 마지막 상태 확인 + 미해지 시 `24:00`까지 연장).
+- **일자 경계 복원 없음**: 같은 날 안에서 `1`→`255` 로 짝을 이루는 구간만 막대로 표시한다. 전날/다음날로
+  이어지는 상태는 없다고 본다 (사용자 정책). `255`(해지) 없이 하루가 끝난 `1`은 막대로 연장하지 않고
+  아래 두드림 tick 과 같은 자리에 "움직임 감지 (해지 신호 없음)" 한시적 tick 으로 강등한다.
 
 #### SmartThings hub — 가속도 영역(interval) `acceleration` 컬럼
 
 - **사용 컬럼**: `time`, `acceleration`
 - **상태머신**: `active` → active 시작, `inactive` → active 종료. (motion/door SmartThings 와 동일 active/inactive 페어 패턴.)
-- **일자 경계 복원**: 위와 동일.
-- knock tick 은 표시하지 않는다 (SmartThings 측 데이터 없음).
+- **일자 경계 복원 없음**: Aqara 와 동일 정책. `inactive` 없이 끝난 `active`는 "움직임 감지 (해지 신호 없음)"
+  한시적 tick 으로 강등한다 (knock tick 이 없는 대신 이 tick 하나만 표시될 수 있음).
 - 짧은 페어가 SVG 에서 1픽셀 미만이 되지 않도록 motion 과 동일한 `MIN_BAR_SEC = 30`초 폭 보정 적용.
 
 #### 두드림 이벤트(point) — `knock_event` 컬럼
@@ -200,9 +202,10 @@ Bundle 키는 양 hub 공통 `move_knock`.
 
 #### 롱 프레스 영역(interval) — 코드 `16` → `17`
 - 상태머신: `16` (long_click_press 시작) 만나면 active, `17` (long_click_release 해지) 만나면 종료.
-- **일자 경계 복원**: door 센서와 동일 로직 (직전 일자 마지막이 `16`이고 `17`이 없으면 `00:00`부터 active로 시작, 미해지 시 `24:00`까지 연장).
+- **같은 날 안에서 짝을 이루는 경우만 막대로 표시**한다. 일자 경계 복원 없음 — 전날/다음날로 이어지는 상태는 없다고 본다 (사용자 정책).
+- `17`(해제 신호) 없이 하루가 끝나면 그 `16`은 막대로 연장하지 않고, 아래 단발 이벤트(point)로 강등해 시작 시각에 tick 으로만 표시한다 ("롱프레스 (해제 신호 없음)").
 
-#### 단발 이벤트(point) — 코드 `1`, `2`, `3`, `18`
+#### 단발 이벤트(point) — 코드 `1`, `2`, `3`, `18` + 해제 안 된 `16`
 - 모든 단발 코드를 동일 색 tick mark로 오버레이. 호버 툴팁에 코드별 이벤트명 표시:
 
 | 코드 | tooltip 라벨 |
@@ -211,6 +214,7 @@ Bundle 키는 양 hub 공통 `move_knock`.
 | `2` | "2번 클릭" |
 | `3` | "3번 클릭" |
 | `18` | "흔들림" |
+| `16` (짝 없음) | "롱프레스 (해제 신호 없음)" |
 
 #### 표시
 - 막대 색상 `--switch-long-color`.
@@ -302,9 +306,9 @@ Bundle 키는 양 hub 공통 `move_knock`.
 | `motion_and_light_wm` (smartthings) | `motion_lux` | P2 와 동일 (motion bar + lux plot) | **예** (active→inactive 경계 복원) |
 | `door_t1` (aqara) | `magnet_status` | open bar | **예** (경계 복원) |
 | `door_t1` (smartthings) | `magnet_status` (컬럼 `contact`: open/closed) | open bar | **예** (경계 복원) |
-| `vibration_t1` (aqara) | `move_knock` (wide: move_detect + knock_event) | move bar + knock tick | **예** (move_detect 경계 복원) |
-| `vibration_t1` (smartthings) | `move_knock` (컬럼 `acceleration`: active/inactive) | move bar (knock 없음) | **예** (경계 복원) |
-| `switch_t1` | `switch_status` | long press bar + click/shake tick | **예** (16↔17 경계 복원) |
+| `vibration_t1` (aqara) | `move_knock` (wide: move_detect + knock_event) | move bar + knock tick | 아니오 (다음날로 이어지지 않음) |
+| `vibration_t1` (smartthings) | `move_knock` (컬럼 `acceleration`: active/inactive) | move bar (knock 없음) | 아니오 (다음날로 이어지지 않음) |
+| `switch_t1` | `switch_status` | long press bar + click/shake tick | 아니오 (다음날로 이어지지 않음) |
 | `vibration_aq1` | `vibration_event` | 움직임 bar (`1`·`2`·`255` gap-grouping) + 기타 코드 tick | 아니오 |
 | `temp_humi_t1` | `temp_humi` (wide: temperature_value + humidity_value) | line plot (이중축: 좌=온도 실선, 우=습도 점선, interval 없음) | 아니오 |
 | `temp_humi_wm` (smartthings) | `temp_humi` | T1 과 동일 (line plot 이중축) | 아니오 |
@@ -553,8 +557,8 @@ CSS 변수로 정의해 `app/static/style.css` 한 곳에서 변경 가능하게
 - [ ] **dry-run** ([CLAUDE.md §3](CLAUDE.md#3-dry-run-점검-프로토콜)): 변경 영향 device_type에 대해 모킹 CSV로 interval/point 산출 단위 테스트
   - motion: 0건 / 1건(MIN_BAR_SEC 보정) / 짧은 간격 그룹 / GAP 초과 분리
   - door: 정상 open-close 쌍 / 일자 시작 시 이미 열림 / 일자 종료 시 미닫힘
-  - vibration_t1 (`move_knock`): move_detect 1↔255 정상 / 미해지 / 같은 CSV의 knock_event 컬럼 tick 오버레이
-  - switch_t1: 16↔17 long press 정상/일자 경계 / 1·2·3·18 tick 오버레이
+  - vibration_t1 (`move_knock`): move_detect 1↔255 정상(막대) / 255 없이 끝난 1(한시적 tick 으로 강등, 일자 경계 복원 없음) / 같은 CSV의 knock_event 컬럼 tick 오버레이
+  - switch_t1: 16↔17 long press 정상(막대) / 17 없이 끝난 16(한시적 tick 으로 강등, 일자 경계 복원 없음) / 1·2·3·18 tick 오버레이
   - vibration_aq1: 0~6 tick (interval 없음)
 - [ ] 권한 dry-run: 비로그인 → `/login` 303, 로그인 → 200 (단일 디바이스/그룹 양쪽)
 - [ ] 그룹 화면 dry-run: 빈 그룹 / 단일 device_type / 혼합 device_type 멤버 (§4.8)

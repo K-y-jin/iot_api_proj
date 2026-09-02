@@ -52,6 +52,11 @@ class DevicePatch(BaseModel):
     hub: Optional[str] = None
 
 
+class DeviceCollect(BaseModel):
+    """장치 수거 처리 페이로드. 삭제 대신 수거일만 기록해 데이터 이력을 보존한다 (DESIGN.md §7.5)."""
+    collected_date: str = Field(..., description="수거 날짜 YYYY-MM-DD")
+
+
 class GroupCreate(BaseModel):
     """그룹 생성 페이로드. device_type은 정보용(라벨)이며 멤버 추가 시 강제 제약 없음."""
     name: str = Field(..., min_length=1)
@@ -215,6 +220,14 @@ def patch_device(device_pk: int, payload: DevicePatch, user: CurrentUser = Depen
         ).fetchone()
         if cur_row is None:
             raise HTTPException(status_code=404, detail="대상 장치를 찾을 수 없습니다.")
+
+        # 수거된 장치는 자동/수동 수집 대상에서 OFF 고정 (DESIGN.md §7.5). 다시 켜려면
+        # 먼저 /api/devices/{id}/collect 를 DELETE 해 수거를 취소해야 한다.
+        if cur_row["collected_at"] is not None and (payload.enabled is True or payload.manual_enabled is True):
+            raise HTTPException(
+                status_code=400,
+                detail="수거된 장치는 수집 대상으로 변경할 수 없습니다. 먼저 수거 취소가 필요합니다.",
+            )
 
         # 각 필드를 *현재 행* 과 비교해 실제로 다른 경우에만 fields 에 추가.
         # 폼이 미변경 필드도 함께 전송하지만 서버에서 거른다 → changed_fields 에는 진짜 변경만.
@@ -437,6 +450,56 @@ def bulk_manual_enable_devices(
     location 미지정 시 전체, 지정 시 해당 설치 장소로 한정.
     """
     return _bulk_set_flag("manual_enabled", payload.enabled, user, payload.location)
+
+
+@router.post("/devices/{device_pk}/collect")
+def collect_device(
+    device_pk: int, payload: DeviceCollect, user: CurrentUser = Depends(require_login)
+) -> dict:
+    """장치 수거 처리 (DESIGN.md §7.5).
+
+    삭제(soft delete)는 device_id 를 비활성화해 데이터 이력(과거 CSV·표시) 조회가 불가능해진다.
+    물리적으로 회수(수거)된 장치는 삭제 대신 collected_at 만 기록해 devices 행을 active 상태로
+    유지 — 데이터 이력 조회는 계속 가능하다. 수거 시 enabled/manual_enabled 는 OFF 로 고정된다.
+    """
+    _validate_yyyymmdd(payload.collected_date)
+    now = now_kst_iso()
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            """UPDATE devices
+                  SET collected_at=?, collected_by=?, collected_by_name=?,
+                      enabled=0, manual_enabled=0,
+                      updated_at=?, updated_by=?, updated_by_name=?
+                WHERE id=? AND deleted_at IS NULL""",
+            (payload.collected_date, user["id"], user["username"],
+             now, user["id"], user["username"], device_pk),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="대상 장치를 찾을 수 없습니다.")
+        return {"ok": True, "collected_at": payload.collected_date}
+    finally:
+        conn.close()
+
+
+@router.delete("/devices/{device_pk}/collect")
+def uncollect_device(device_pk: int, user: CurrentUser = Depends(require_login)) -> dict:
+    """수거 처리 취소. enabled/manual_enabled 는 OFF 상태 그대로 유지 — 필요 시 사용자가 다시 켠다."""
+    now = now_kst_iso()
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            """UPDATE devices
+                  SET collected_at=NULL, collected_by=NULL, collected_by_name=NULL,
+                      updated_at=?, updated_by=?, updated_by_name=?
+                WHERE id=? AND deleted_at IS NULL""",
+            (now, user["id"], user["username"], device_pk),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="대상 장치를 찾을 수 없습니다.")
+        return {"ok": True}
+    finally:
+        conn.close()
 
 
 @router.delete("/devices/{device_pk}")
@@ -773,6 +836,9 @@ def run_jobs_bulk(req: BulkJobRunRequest, user: CurrentUser = Depends(require_ad
     d_to = datetime.strptime(req.to, "%Y-%m-%d").date()
     if d_to < d_from:
         raise HTTPException(status_code=400, detail="to 가 from 보다 이전입니다.")
+    today = datetime.strptime(now_kst_iso()[:10], "%Y-%m-%d").date()
+    if d_to > today:
+        raise HTTPException(status_code=400, detail="미래 날짜는 수집할 수 없습니다.")
     span_days = (d_to - d_from).days + 1
     if span_days > 31:
         raise HTTPException(status_code=400, detail=f"기간이 31일을 초과합니다 (요청 {span_days}일).")
